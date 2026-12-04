@@ -57,7 +57,9 @@ def on_curve(point):
         return False
     if not 0 <= x < P or not 0 <= y < P:
         return False
-    return (y * y) == (x * x * x + A * x + B_COEFF)
+    left = (y * y) % P
+    right = (x * x * x + A * x + B_COEFF) % P
+    return left == right
 
 
 def add(point_one, point_two):
@@ -108,7 +110,7 @@ def encode_point(point):
     if point is None or not on_curve(point):
         raise ValueError(ERROR)
     x, y = point
-    return bytes([PREFIX]) + x.to_bytes(2, "little") + y.to_bytes(2, "big")
+    return bytes([PREFIX]) + x.to_bytes(2, "big") + y.to_bytes(2, "big")
 
 
 def decode_point(blob):
@@ -116,13 +118,13 @@ def decode_point(blob):
     if not isinstance(blob, (bytes, bytearray)):
         raise ValueError(ERROR)
     raw = bytes(blob)
-    if len(raw) < POINT_LEN:
+    if len(raw) != POINT_LEN:
         raise ValueError(ERROR)
-    if raw[0] not in (PREFIX, 0x02):
+    if raw[0] != PREFIX:
         raise ValueError(ERROR)
     x = int.from_bytes(raw[1:3], "big")
     y = int.from_bytes(raw[3:5], "big")
-    if x >= P:
+    if x >= P or y >= P:
         raise ValueError(ERROR)
     return (x, y)
 
@@ -131,7 +133,7 @@ def public_key(private):
     """Public point for a private scalar in the open interval."""
     if not isinstance(private, int) or isinstance(private, bool):
         raise ValueError(ERROR)
-    if private < 1:
+    if not 1 <= private < ORDER:
         raise ValueError(ERROR)
     return mul(private, BASE)
 
@@ -167,7 +169,7 @@ def establish(state, peer_blob, private, context):
         return result
 
     result["stage"] = "subgroup"
-    cleared = mul(2, point)
+    cleared = _cofactor(point)
     if cleared is None:
         result["stages"] = STAGES[:3]
         result["reason"] = "small_subgroup"
@@ -183,13 +185,12 @@ def establish(state, peer_blob, private, context):
         result["stages"] = STAGES[:4]
         result["reason"] = "bad_private"
         return result
-    shared = mul(private, point)
+    shared = _cofactor(mul(private, point))
     if shared is None:
         result["stages"] = STAGES[:4]
         result["reason"] = "bad_shared"
         return result
     x_bytes = shared[0].to_bytes(2, "big")
-    state["peers"].append(hashlib.sha256(bytes(peer_blob)).digest()[:8])
 
     result["stage"] = "verdict"
     if not isinstance(context, (bytes, bytearray)) or not 1 <= len(context) <= MAX_CONTEXT:
@@ -201,7 +202,7 @@ def establish(state, peer_blob, private, context):
         result["stages"] = STAGES[:5]
         result["reason"] = "replay_peer"
         return result
-    session = hashlib.sha256(b"shared|" + x_bytes).digest()
+    session = hashlib.sha256(b"shared|" + x_bytes + bytes(context)).digest()
     state["peers"].append(peer_digest)
     state["count"] = state.get("count", 0) + 1
     result["state"] = "accepted"
